@@ -105,40 +105,62 @@ def daily_state(t, h, l, c):
     return out
 
 
-def trend_strategy(t, h, l, c, fee_rt=0.11, factor=3.0, atr_len=14, ma_len=50, risk_atr=2.0):
-    """Повертає (trades, open_pos). trade: dict з entry/exit, R, R після комісії."""
+def tp_price(e, d, rr, k):
+    """Ціль k (1..3) режиму «Тренд + цілі»: 2R·k у лог-шкалі, як в індикаторі."""
+    return e * math.exp(d * 2.0 * k * rr / e)
+
+
+def trend_strategy(t, h, l, c, fee_rt=0.11, factor=3.0, atr_len=14, ma_len=50, risk_atr=2.0, targets=True):
+    """«Тренд + цілі»: вхід 100%, стоп 2 ATR, TP1–TP3 на 2R/4R/6R по 25%, після TP1 стоп у беззбиток,
+    останні 25% — трейлінг по лінії Supertrend. targets=False — чистий трейлінг.
+    Повертає (trades, open_pos)."""
     dirs, line, atr = supertrend(h, l, c, factor, atr_len)
     ma = ema(c, ma_len)
     ds = daily_state(t, h, l, c)
     fee = fee_rt / 100
+    ntp = 3 if targets else 0
     trades = []; pos = None
+
+    def close(i, x, why):
+        R = pos["real"] + pos["rem"] * (x - pos["e"]) * pos["d"] / pos["r"]
+        trades.append({**pos, "i1": i, "t1": t[i], "x": x, "why": why, "R": R, "Rf": R - fee * pos["e"] / pos["r"]})
+
     for i in range(1, len(c)):
         if pos is not None and i > pos["i0"]:
             d = pos["d"]
             s = line[i - 1]
             pos["stp"] = max(pos["stp"], s) if d == 1 else min(pos["stp"], s)
             if (l[i] <= pos["stp"]) if d == 1 else (h[i] >= pos["stp"]):
-                R = (pos["stp"] - pos["e"]) * d / pos["r"]
-                trades.append({**pos, "i1": i, "t1": t[i], "x": pos["stp"], "why": "стоп", "R": R, "Rf": R - fee * pos["e"] / pos["r"]})
+                close(i, pos["stp"], "стоп" if pos["k"] == 0 else ("трейлінг-стоп" if pos["k"] == 3 else f"беззбиток/трейлінг після TP{pos['k']}"))
                 pos = None
+            else:
+                while pos["k"] < ntp:
+                    px = tp_price(pos["e"], d, pos["rr"], pos["k"] + 1)
+                    if not ((h[i] >= px) if d == 1 else (l[i] <= px)):
+                        break
+                    pos["real"] += 0.25 * (px - pos["e"]) * d / pos["r"]
+                    pos["rem"] -= 0.25
+                    pos["k"] += 1
+                    if pos["k"] == 1:
+                        pos["stp"] = max(pos["stp"], pos["e"]) if d == 1 else min(pos["stp"], pos["e"])
         if isnan(ma[i]) or isnan(atr[i]):
             continue
         b = dirs[i] < 0 and dirs[i - 1] > 0 and c[i] > ma[i] and ds[i] == 1
         s = dirs[i] > 0 and dirs[i - 1] < 0 and c[i] < ma[i] and ds[i] == -1
         if b or s:
             if pos is not None:
-                d = pos["d"]
-                R = (c[i] - pos["e"]) * d / pos["r"]
-                trades.append({**pos, "i1": i, "t1": t[i], "x": c[i], "why": "протилежний сигнал", "R": R, "Rf": R - fee * pos["e"] / pos["r"]})
+                close(i, c[i], "протилежний сигнал")
             d = 1 if b else -1
             r_abs = atr[i] * risk_atr
             stp = c[i] * math.exp(-d * r_abs / c[i])
-            pos = {"i0": i, "t0": t[i], "d": d, "e": c[i], "stp": stp, "stp0": stp, "r": abs(c[i] - stp)}
+            pos = {"i0": i, "t0": t[i], "d": d, "e": c[i], "stp": stp, "stp0": stp, "r": abs(c[i] - stp),
+                   "rr": r_abs, "k": 0, "real": 0.0, "rem": 1.0,
+                   "tps": [tp_price(c[i], d, r_abs, k) for k in range(1, ntp + 1)]}
     if pos is not None:
         # стоп на наступну свічку = з урахуванням лінії Supertrend останньої закритої свічки
         d = pos["d"]
         pos["next_stp"] = max(pos["stp"], line[-1]) if d == 1 else min(pos["stp"], line[-1])
-        pos["R_now"] = (c[-1] - pos["e"]) * d / pos["r"]
+        pos["R_now"] = pos["real"] + pos["rem"] * (c[-1] - pos["e"]) * d / pos["r"]
     return trades, pos
 
 
