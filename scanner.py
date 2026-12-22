@@ -77,8 +77,10 @@ CHAT = None  # chat id: зі змінної TG_CHAT або визначаєть�
 
 def find_chat(tok):
     try:
-        with urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/getUpdates", timeout=20) as r:
-            upd = json.load(r).get("result", [])
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{tok.strip()}/getUpdates", timeout=20) as r:
+            j = json.load(r)
+        upd = j.get("result", [])
+        print(f"getUpdates: ok={j.get('ok')}, оновлень {len(upd)}")
         for u in reversed(upd):
             m = u.get("message") or u.get("my_chat_member") or {}
             if m.get("chat", {}).get("id"):
@@ -89,7 +91,7 @@ def find_chat(tok):
 
 
 def send(text):
-    tok, chat = os.environ.get("TG_TOKEN"), CHAT
+    tok, chat = (os.environ.get("TG_TOKEN") or "").strip(), CHAT
     if not tok or not chat:
         print("──── [пробний режим] ────\n" + text + "\n")
         return
@@ -114,7 +116,7 @@ def analyse(coin):
 def main():
     global CHAT
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
-    tok = os.environ.get("TG_TOKEN")
+    tok = (os.environ.get("TG_TOKEN") or "").strip()
     if tok:
         CHAT = os.environ.get("TG_CHAT") or state.get("chat") or find_chat(tok)
         if not CHAT:
