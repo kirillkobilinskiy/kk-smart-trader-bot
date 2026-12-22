@@ -5,7 +5,7 @@
   • закриття угод (стоп / протилежний сигнал) з результатом;
   • зони: ціна торкнулась денного ордерблоку; підтвердження реакції — план входу (експериментально);
   • раз на добу (о 06:02 за Києвом) — зведення відкритих угод зі стопами на сьогодні.
-Змінні середовища: TG_TOKEN, TG_CHAT (без них — пробний режим, друкує в консоль).
+Змінні середовища: TG_TOKEN (обовʼязково), TG_CHAT (необовʼязково — бот сам знайде чат, де йому написали /start). Без токена — пробний режим.
 Дані: публічне API OKX (ф'ючерси USDT-SWAP; Bybit блокує американські сервери GitHub, ціни ті самі).
 """
 import json, math, os, sys, time, urllib.parse, urllib.request
@@ -72,8 +72,24 @@ def score(coin):
     return s["n"] * s["Rf"] / (s["n"] + 20)  # історія монети зі «стисканням» малих вибірок
 
 
+CHAT = None  # chat id: зі змінної TG_CHAT або визначається сам (хто першим написав боту /start)
+
+
+def find_chat(tok):
+    try:
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/getUpdates", timeout=20) as r:
+            upd = json.load(r).get("result", [])
+        for u in reversed(upd):
+            m = u.get("message") or u.get("my_chat_member") or {}
+            if m.get("chat", {}).get("id"):
+                return str(m["chat"]["id"])
+    except Exception as e:
+        print("getUpdates:", repr(e), file=sys.stderr)
+    return None
+
+
 def send(text):
-    tok, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT")
+    tok, chat = os.environ.get("TG_TOKEN"), CHAT
     if not tok or not chat:
         print("──── [пробний режим] ────\n" + text + "\n")
         return
@@ -96,9 +112,16 @@ def analyse(coin):
 
 
 def main():
-    if os.environ.get("GITHUB_ACTIONS") and not (os.environ.get("TG_TOKEN") and os.environ.get("TG_CHAT")):
-        print("TG_TOKEN / TG_CHAT ще не задані — пропускаю запуск, стан не змінюю"); return
+    global CHAT
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    tok = os.environ.get("TG_TOKEN")
+    if tok:
+        CHAT = os.environ.get("TG_CHAT") or state.get("chat") or find_chat(tok)
+        if not CHAT:
+            print("Боту ще ніхто не написав /start — пропускаю запуск"); return
+        state["chat"] = CHAT
+    elif os.environ.get("GITHUB_ACTIONS"):
+        print("TG_TOKEN ще не заданий — пропускаю запуск, стан не змінюю"); return
     last = state.get("last_ts", 0)          # остання оброблена 4г-свічка
     first_run = last == 0
     with ThreadPoolExecutor(max_workers=4) as ex:

@@ -22,8 +22,8 @@
 - `.github/workflows/scan.yml` — розклад запуску на GitHub (безкоштовно).
 
 ## Запуск
-1. Telegram: створити бота в @BotFather → отримати токен; написати своєму боту /start; узяти chat id з `https://api.telegram.org/bot<ТОКЕН>/getUpdates`.
-2. GitHub: приватний репозиторій з цими файлами → Settings → Secrets → `TG_TOKEN`, `TG_CHAT` → Actions увімкнути.
+1. Telegram: створити бота в @BotFather → отримати токен → написати своєму боту /start (чат бот знайде сам).
+2. GitHub: приватний репозиторій з цими файлами → Settings → Secrets and variables → Actions → секрет `TG_TOKEN`.
 3. Перевірка: Actions → «KK Smart Trader scan» → Run workflow.
 
 Без токена бот працює в пробному режимі й друкує повідомлення в консоль: `python3 scanner.py`.
