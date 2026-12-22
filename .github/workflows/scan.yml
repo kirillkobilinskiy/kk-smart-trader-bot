@@ -1,30 +1,31 @@
 name: KK Smart Trader scan
 on:
   schedule:
-    - cron: "2 0,4,8,12,16,20 * * *"   # через 2 хв після закриття кожної 4г-свічки (UTC)
+    - cron: "*/30 * * * *"   # поки репозиторій приватний; для 5-хвилинного сканування — "*/5 * * * *"
   workflow_dispatch: {}
-permissions:
-  contents: write
 concurrency: scan
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: kk-cache-${{ github.run_id }}
+          restore-keys: kk-cache-
       - name: Scan
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
-          TG_CHAT: ${{ secrets.TG_CHAT }}
         run: python scanner.py
-      - name: Save state
-        run: |
-          git config user.name "kk-bot"
-          git config user.email "kk-bot@users.noreply.github.com"
-          [ -f state.json ] || exit 0
-          git add state.json
-          git diff --cached --quiet || git commit -m "state"
-          git push
+      - name: Save cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: kk-cache-${{ github.run_id }}
