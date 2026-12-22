@@ -1,13 +1,13 @@
 name: KK Smart Trader scan
 on:
   schedule:
-    - cron: "*/30 * * * *"   # поки репозиторій приватний; для 5-хвилинного сканування — "*/5 * * * *"
-  workflow_dispatch: {}
+    - cron: "*/5 * * * *"   # запасний розклад: GitHub зараз його часто пропускає
+  workflow_dispatch: {}      # основний запуск — cron-job.org кожні 5 хвилин через API
 concurrency: scan
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
