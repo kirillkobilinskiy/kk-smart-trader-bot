@@ -108,6 +108,6 @@ def analyse(t, h, l, c, tf):
         main.step(i, h[i], l[i], c[i], b, s, rNow, tp, 4, True, flip, st, keep=True)
     op = None
     if main.isOpen:
-        op = {**main.entry, "reached": main.reached, "stp_now": main.stp}
+        op = {**main.entry, "reached": main.reached, "stp_now": main.stp, "avg_filled": main.filled > 0.31}
     stats = {"n": main.n, "R": main.sumR / main.n if main.n else 0.0, "Rf": (main.sumR - main.sumFee) / main.n if main.n else 0.0}
     return main.trades, op, stats, hs[-1]

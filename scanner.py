@@ -4,7 +4,8 @@
   • новий сигнал індикатора (режим Trade Soul: вхід, AVG, стоп, TP1–TP4) — ОКРЕМЕ повідомлення в стовпчик;
   • на 4г додатково сигнал «Тренд + цілі 4г» (вхід, стоп, TP 2/4/6R, 25% трейлінг) — найкраща стратегія за бектестом;
   • коли угода по сигналу закрилась — ВІДПОВІДЬ на те саме повідомлення з результатом (або «недійсний»).
-Секрет: TG_TOKEN (чат бот знаходить сам). Дані: OKX (Bybit блокує сервери GitHub у США, ціни ті самі).
+Секрет: TG_TOKEN (чат бот знаходить сам). Дані: Bitunix (біржа, на якій торгує власник).
+Аналіз на запит: напиши боту BTC або ETH (/btc, /eth) — відповідь при наступному запуску (до ~6 хв).
 """
 import gzip, json, os, sys, time, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -38,39 +39,51 @@ def http_json(url, data=None, tries=4):
     return None
 
 
-def okx(path):
-    j = http_json("https://www.okx.com" + path)
-    return j["data"] if j and j.get("code") == "0" else None
+SRC = "bitunix"
+SYM = {"PEPE": "1000PEPE", "FLOKI": "1000FLOKI"}   # як монета називається на Bitunix
+BX_IV = {"5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h"}
+
+
+def bx_klines(sym, tf, end=None):
+    """Закриті свічки Bitunix (біржа віддає лише закриті), найновіші першими, до 200 шт."""
+    u = f"https://fapi.bitunix.com/api/v1/futures/market/kline?symbol={sym}USDT&interval={BX_IV[tf]}&limit=200"
+    if end:
+        u += f"&endTime={end}"
+    j = http_json(u)
+    if not j or j.get("code") != 0:
+        return None
+    return [[int(r["time"]), float(r["high"]), float(r["low"]), float(r["close"])] for r in j["data"]]
 
 
 def load_series(coin, tf):
-    """Кеш останніх 3000 закритих свічок; доповнюємо лише нові."""
-    fn = os.path.join(CACHE, f"{coin}_{tf}.json.gz")
+    """Кеш останніх 3000 закритих свічок Bitunix; доповнюємо лише нові."""
+    fn = os.path.join(CACHE, f"bx_{coin}_{tf}.json.gz")
+    sym = SYM.get(coin, coin)
     rows = {}
     if os.path.exists(fn):
         try:
             rows = {r[0]: r for r in json.load(gzip.open(fn, "rt"))}
         except Exception:
             rows = {}
-    inst = f"{coin}-USDT-SWAP"
-    if len(rows) < BARS - 50:
-        after = ""
+    now = int(time.time() * 1000)
+    stale = not rows or max(rows) < now - 150 * TF_MS[tf]
+    if len(rows) < BARS - 50 or stale:
+        rows = {} if stale else rows
+        end = None
         while len(rows) < BARS + 20:
-            d = okx(f"/api/v5/market/history-candles?instId={inst}&bar={tf}&limit=100" + (f"&after={after}" if after else ""))
+            d = bx_klines(sym, tf, end)
             if not d:
                 break
             for r in d:
-                if r[8] == "1":
-                    rows[int(r[0])] = [int(r[0]), float(r[2]), float(r[3]), float(r[4])]
-            after = d[-1][0]
-            if len(d) < 100:
+                rows[r[0]] = r
+            oldest = min(r[0] for r in d)
+            if len(d) < 200 or (end is not None and oldest >= end):
                 break
-            time.sleep(0.12)
+            end = oldest
+            time.sleep(0.1)
     else:
-        d = okx(f"/api/v5/market/candles?instId={inst}&bar={tf}&limit=100") or []
-        for r in d:
-            if r[8] == "1":
-                rows[int(r[0])] = [int(r[0]), float(r[2]), float(r[3]), float(r[4])]
+        for r in bx_klines(sym, tf) or []:
+            rows[r[0]] = r
     ks = sorted(rows)[-BARS:]
     out = [rows[k] for k in ks]
     json.dump(out, gzip.open(fn, "wt"))
@@ -88,7 +101,7 @@ def pct(a, b):
 
 
 def tv(coin, tf):
-    return f"https://www.tradingview.com/chart/?symbol=BYBIT:{coin}USDT.P&interval={TF_TV[tf]}"
+    return f"https://www.tradingview.com/chart/?symbol=BITUNIX:{SYM.get(coin, coin)}USDT.P&interval={TF_TV[tf]}"
 
 
 def status(st):
@@ -187,6 +200,104 @@ def msg_result_ts(tr):
     return f"РЕЗУЛЬТАТ: {what}\n{tr['Rf']:+.2f}R після комісії"
 
 
+def kyiv(ms):
+    try:
+        from zoneinfo import ZoneInfo
+        import datetime as dt
+        return dt.datetime.fromtimestamp(ms / 1000, ZoneInfo("Europe/Kyiv")).strftime("%d.%m %H:%M")
+    except Exception:
+        return time.strftime("%d.%m %H:%M", time.gmtime(ms / 1000 + 7200))
+
+
+def trend_word(hs):
+    return "▲ вгору" if hs == 1 else "▼ вниз" if hs == -1 else "нейтрально"
+
+
+def tf_block(coin, tf, r):
+    """Стан індикатора (Trade Soul) на одному ТФ — у стовпчик."""
+    lines = [f"— {TF_TXT[tf]} · старший ТФ {HTF_TXT[tf]}: {trend_word(r['hs'])}"]
+    op = r["op"]
+    if op:
+        d = op["d"]; k = op["reached"]; cap = op.get("cap", 4)
+        lines.append(("▲ LONG" if d == 1 else "▼ SHORT") + f" діє з {kyiv(op['t0'])}")
+        lines.append(f"Вхід: {fmt(op['e'])}")
+        lines.append(f"AVG: {fmt(op['avg'])}" + (" (набрано)" if op.get("avg_filled") else " (скасовано)" if k >= 1 else ""))
+        be = abs(op["stp_now"] - op["stp"]) > 1e-12
+        lines.append(f"Стоп: {fmt(op['stp_now'])}" + (" (беззбиток)" if be else ""))
+        for i, p in enumerate(op["tps"][:cap]):
+            lines.append(f"TP{i + 1}: {fmt(p)}" + (" ✓" if i < k else ""))
+    else:
+        lines.append("Угоди немає — чекати сигнал")
+        if r["trades"]:
+            x = r["trades"][-1]
+            res = {1: "стоп" if x["reached"] == 0 else f"беззбиток після TP{x['reached']}", 2: f"TP{x['reached']} ✓",
+                   3: "закрито протилежним сигналом", 4: "закрито ВІДБОЄМ"}.get(x["reason"], "закрито")
+            lines.append(f"Останній: {'▲ LONG' if x['d'] == 1 else '▼ SHORT'} {kyiv(x['t0'])} → {res}, {x['Rf']:+.2f}R")
+    lines.append(f"Історія: {status(r['st'])}")
+    return "\n".join(lines)
+
+
+def trend_block(r):
+    tr, p = r["trend"]
+    lines = ["— 4г · Тренд + цілі"]
+    if p:
+        d = p["d"]; k = p["k"]
+        lines.append(("▲ LONG" if d == 1 else "▼ SHORT") + f" діє з {kyiv(p['t0'])}")
+        lines.append(f"Вхід: {fmt(p['e'])}")
+        lines.append(f"Стоп зараз: {fmt(p['next_stp'])}" + (" (беззбиток/трейлінг)" if k >= 1 else ""))
+        for i, x in enumerate(p["tps"]):
+            lines.append(f"TP{i + 1}: {fmt(x)}" + (" ✓" if i < k else "") + "  — 25%")
+        lines.append("Решта 25% — трейлінг")
+    else:
+        lines.append("Угоди немає — чекати сигнал")
+    return "\n".join(lines)
+
+
+def msg_analysis(coin, res):
+    c5 = res["5m"]["c"][-1]
+    parts = [f"📊 {coin} · аналіз на {kyiv(int(time.time() * 1000))} (Київ) · Bitunix", f"Ціна (закриття 5хв): {fmt(c5)}", ""]
+    for tf in TFS:
+        parts.append(tf_block(coin, tf, res[tf])); parts.append("")
+    parts.append(trend_block(res["4H"])); parts.append("")
+    parts.append("Графік: " + tv(coin, "1H"))
+    parts.append("Не фінансова порада: стан індикатора на закритих свічках.")
+    return "\n".join(parts)
+
+
+WANT = {"BTC": ("btc", "біт", "бит", "bitcoin"), "ETH": ("eth", "ефір", "эфир", "ether")}
+
+
+def handle_requests(state, results):
+    """Запити в чаті: BTC / ETH → аналіз на цей момент (відповіддю на повідомлення)."""
+    if state.get("cmds") != 2:
+        tg("setMyCommands", commands=json.dumps([{"command": "btc", "description": "Аналіз BTC зараз"},
+                                                 {"command": "eth", "description": "Аналіз ETH зараз"}]))
+        state["cmds"] = 2
+    j = tg("getUpdates", offset=state.get("upd", 0), timeout=0) or {}
+    done = {}
+    for u in j.get("result", []):
+        state["upd"] = u["update_id"] + 1
+        m = u.get("message") or {}
+        if str(m.get("chat", {}).get("id")) != str(CHAT) or not m.get("text"):
+            continue
+        txt = m["text"].lower()
+        if txt.startswith("/start"):
+            continue
+        coin = next((k for k, ws in WANT.items() if any(w in txt for w in ws)), None)
+        if not coin:
+            send("Аналіз на запит є для BTC і ETH — напиши /btc або /eth.", reply_to=m["message_id"])
+            continue
+        if coin not in done:
+            res = {}
+            for tf in TFS:
+                r = results.get((coin, tf)) or analyse((coin, tf))[1]
+                if not r:
+                    break
+                res[tf] = r
+            done[coin] = msg_analysis(coin, res) if len(res) == len(TFS) else f"Не вдалося отримати дані {coin} з Bitunix, спробуй ще раз за 5 хв."
+        send(done[coin], reply_to=m["message_id"])
+
+
 def analyse(key):
     coin, tf = key
     try:
@@ -219,6 +330,11 @@ def main():
     first = not state.get("seen")
     seen = state.setdefault("seen", {})      # серія -> час останньої обробленої свічки
     opened = state.setdefault("open", {})    # сигнал -> {msg, key, t0, kind}
+    if state.get("src") != SRC:
+        if opened and tok:
+            send(f"Бот переведено на ціни Bitunix. Результати {len(opened)} попередніх сигналів (рахувались за OKX) більше не відстежуються — нові сигнали і їх результати йдуть уже за Bitunix.")
+        opened.clear()
+        state["src"] = SRC
     now = int(time.time() * 1000)
     due = [(c, tf) for c in COINS for tf in TFS if now - 2 * TF_MS[tf] - 20_000 >= seen.get(f"{c}|{tf}", 0)]
     with ThreadPoolExecutor(max_workers=6) as ex:
@@ -252,6 +368,11 @@ def main():
                 opened[f"tr|{sk}|{p['t0']}"] = {"msg": mid, "key": sk, "t0": p["t0"], "kind": "trend"}
                 new_msgs += 1
         seen[sk] = r["t"][-1]
+    if tok and not first:
+        try:
+            handle_requests(state, results)
+        except Exception as e:
+            print("запити:", repr(e), file=sys.stderr)
     if first:
         send(f"KK Smart Trader v2 запущено: {len(COINS)} монет, ТФ 5хв · 15хв · 1г · 4г, перевірка кожні 30 хвилин.\n"
              "Кожен новий сигнал — окремим повідомленням (вхід, AVG, стоп, TP1–TP4).\n"
