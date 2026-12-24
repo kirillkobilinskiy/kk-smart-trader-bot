@@ -1,6 +1,6 @@
 """KK Smart Trader — бот-сканер v2 (запуск кожні 30 хвилин; кожні 5 — якщо репозиторій публічний).
 
-Для кожної монети зі списку і кожного ТФ (5хв, 15хв, 1г, 4г), щойно закривається свічка:
+Для 10 ліквідних монет (coins.json) на ТФ 15хв, 1г, 4г, щойно закривається свічка:
   • новий сигнал індикатора (режим Trade Soul: вхід, AVG, стоп, TP1–TP4) — ОКРЕМЕ повідомлення в стовпчик;
   • на 4г додатково сигнал «Тренд + цілі 4г» (вхід, стоп, TP 2/4/6R, 25% трейлінг) — найкраща стратегія за бектестом;
   • коли угода по сигналу закрилась — ВІДПОВІДЬ на те саме повідомлення з результатом (або «недійсний»).
@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "cache")
 STATE = os.path.join(CACHE, "state.json")
 COINS = json.load(open(os.path.join(HERE, "coins.json")))
-TFS = ["5m", "15m", "1H", "4H"]
+TFS = ["15m", "1H", "4H"]   # 5хв прибрано: і на історії, і наживо найгірший результат
 TF_MS = {"5m": 300_000, "15m": 900_000, "1H": 3_600_000, "4H": 14_400_000}
 TF_TXT = {"5m": "5хв", "15m": "15хв", "1H": "1г", "4H": "4г"}
 TF_TV = {"5m": "5", "15m": "15", "1H": "60", "4H": "240"}
@@ -141,7 +141,7 @@ def find_chat():
     return None
 
 
-def msg_ts(coin, tf, op, st, hs, last_c):
+def msg_ts(coin, tf, op, st, hs, last_c, glob=None):
     d = op["d"]
     cap = op.get("cap", 4)
     lines = [("▲ LONG" if d == 1 else "▼ SHORT") + f" · {coin} · {TF_TXT[tf]}", "",
@@ -152,10 +152,18 @@ def msg_ts(coin, tf, op, st, hs, last_c):
         lines.append(f"TP{k + 1}: {fmt(p)}  (+{pct(p, op['e']):.2f}%)")
     lines += ["", "Після TP1 стоп у беззбиток. На кожному TP — 25% позиції.",
               f"Старший ТФ {HTF_TXT[tf]}: " + ("▲ тренд" if hs == 1 else "▼ тренд" if hs == -1 else "нейтрально"),
+              glob_line(glob),
               f"Цей графік: {status(st)}",
               f"Обсяг при ризику {RISK_PCT:g}%: ~{RISK_PCT / pct(op['stp'], op['e']) * 100:.0f}% депозиту",
               tv(coin, tf)]
     return "\n".join(lines)
+
+
+def glob_line(g):
+    if not g:
+        return "Глобально: —"
+    tw = lambda v: "▲" if v == 1 else "▼" if v == -1 else "нейтр."
+    return f"Глобально: 1Д {tw(g.get('d1', 0))} · 4г {tw(g.get('g4', 0))}"
 
 
 def msg_trend(coin, p, last_c):
@@ -254,8 +262,10 @@ def trend_block(r):
 
 
 def msg_analysis(coin, res):
-    c5 = res["5m"]["c"][-1]
-    parts = [f"📊 {coin} · аналіз на {kyiv(int(time.time() * 1000))} (Київ) · Bitunix", f"Ціна (закриття 5хв): {fmt(c5)}", ""]
+    c15 = res["15m"]["c"][-1]
+    g = {"g4": res["1H"].get("g4now", 0), "d1": res["4H"].get("d1now", 0)}
+    parts = [f"📊 {coin} · аналіз на {kyiv(int(time.time() * 1000))} (Київ) · Bitunix", f"Ціна (закриття 15хв): {fmt(c15)}",
+             glob_line(g), "Сигнали 15хв/1г бот шле лише в бік тренду 4г.", ""]
     for tf in TFS:
         parts.append(tf_block(coin, tf, res[tf])); parts.append("")
     parts.append(trend_block(res["4H"])); parts.append("")
@@ -308,6 +318,11 @@ def analyse(key):
         trades, op, st, hs = kkts.analyse(t, h, l, c, tf)
         res = {"t": t, "c": c, "trades": [{**x, "t0": t[x["i0"]]} for x in trades],
                "op": ({**op, "t0": t[op["i0"]]} if op else None), "st": st, "hs": hs}
+        g4 = kkts.htf_state(t, h, l, c, 4 * 3_600_000)   # глобальний тренд 4г (закриті свічки)
+        res["g4now"] = g4[-1]
+        res["op_ok"] = bool(op) and (tf == "4H" or g4[op["i0"]] == op["d"])   # 15хв/1г — лише за трендом 4г
+        if tf in ("1H", "4H"):
+            res["d1now"] = kkts.htf_state(t, h, l, c, 86_400_000)[-1]
         if tf == "4H":
             res["trend"] = K.trend_strategy(t, h, l, c)
         return key, res
@@ -330,6 +345,19 @@ def main():
     first = not state.get("seen")
     seen = state.setdefault("seen", {})      # серія -> час останньої обробленої свічки
     opened = state.setdefault("open", {})    # сигнал -> {msg, key, t0, kind}
+    if state.get("ver") != 3 and state.get("seen"):
+        drop = [sid for sid, i in opened.items() if i["key"].split("|")[0] not in COINS or i["key"].split("|")[1] not in TFS]
+        for sid in drop:
+            opened.pop(sid)
+        if tok:
+            send("🔧 Бот оновлено:\n"
+                 f"• монети: {', '.join(COINS)} — найліквідніші на Bitunix, без різких «прострілів»;\n"
+                 "• 5хв прибрано (за 2 доби наживо −60R на 233 сигналах, на історії теж мінус);\n"
+                 "• сигнали 15хв і 1г — лише в бік глобального тренду 4г;\n"
+                 "• у кожному сигналі рядок «Глобально: 1Д · 4г»;\n"
+                 "• 🌍 окреме повідомлення, коли в BTC чи ETH розвертається тренд 4г або 1Д;\n"
+                 f"• результати {len(drop)} сигналів по прибраних монетах/5хв більше не відстежуються.")
+        state["ver"] = 3
     if state.get("src") != SRC:
         if opened and tok:
             send(f"Бот переведено на ціни Bitunix. Результати {len(opened)} попередніх сигналів (рахувались за OKX) більше не відстежуються — нові сигнали і їх результати йдуть уже за Bitunix.")
@@ -340,6 +368,22 @@ def main():
     with ThreadPoolExecutor(max_workers=6) as ex:
         results = dict(ex.map(analyse, due))
     new_msgs = 0
+    glob = state.setdefault("glob", {})
+    for (coin, tf), r in results.items():
+        if not r:
+            continue
+        g = glob.setdefault(coin, {})
+        old = dict(g)
+        if tf == "1H":
+            g["g4"] = r["g4now"]
+        if tf == "4H":
+            g["d1"] = r["d1now"]
+        if coin in ("BTC", "ETH") and not first:
+            for k, name in (("d1", "1Д"), ("g4", "4г")):
+                if k in old and k in g and g[k] != old[k]:
+                    send(f"🌍 {coin} · глобальний тренд {name}: {trend_word(g[k])} (був {trend_word(old[k])})\n"
+                         f"{glob_line(g)}\n{tv(coin, '4H')}")
+                    new_msgs += 1
     for (coin, tf), r in results.items():
         if not r:
             continue
@@ -357,8 +401,8 @@ def main():
                 if tr:
                     send(msg_result_trend(tr), reply_to=info["msg"]); opened.pop(sid)
         op = r["op"]
-        if op and op["t0"] > last_seen and not first:
-            mid = send(msg_ts(coin, tf, op, r["st"], r["hs"], r["c"][-1]))
+        if op and op["t0"] > last_seen and not first and r.get("op_ok"):
+            mid = send(msg_ts(coin, tf, op, r["st"], r["hs"], r["c"][-1], glob.get(coin)))
             opened[f"ts|{sk}|{op['t0']}"] = {"msg": mid, "key": sk, "t0": op["t0"], "kind": "ts"}
             new_msgs += 1
         if tf == "4H":
@@ -374,7 +418,7 @@ def main():
         except Exception as e:
             print("запити:", repr(e), file=sys.stderr)
     if first:
-        send(f"KK Smart Trader v2 запущено: {len(COINS)} монет, ТФ 5хв · 15хв · 1г · 4г, перевірка кожні 30 хвилин.\n"
+        send(f"KK Smart Trader v2 запущено: {len(COINS)} монет, ТФ 15хв · 1г · 4г, перевірка кожні 5 хвилин.\n"
              "Кожен новий сигнал — окремим повідомленням (вхід, AVG, стоп, TP1–TP4).\n"
              "Результат — відповіддю на це ж повідомлення.")
     for sid, info in list(opened.items()):
